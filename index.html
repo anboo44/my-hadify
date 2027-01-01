@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-vK9+ULm7WiHDW2+5zsQEddXgL8t9MQ/tIs4C5ztXJDw='; style-src 'sha256-LuAQYSj3nliRxlocR7/WaWGcAEOxAD8oOyosRtmWcug='; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chìa khoá</title>
+<link rel="icon" href="data:,">
+<style>
+  body { font: 18px/1.5 -apple-system, system-ui, sans-serif; margin: 0; padding: 24px; color: #111; background: #fff; overflow-wrap: anywhere; }
+  h1 { font-size: 24px; }
+  #go, #retry { font-size: 24px; width: 100%; padding: 20px; margin-top: 16px; border: 0; border-radius: 12px; background: #1d4ed8; color: #fff; }
+  #go:disabled { background: #94a3b8; }
+  #status { font-size: 22px; font-weight: 700; margin-top: 20px; }
+  #list { list-style: none; padding: 0; }
+  #list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 12px; }
+  #list button { flex: none; min-height: 44px; padding: 0 16px; font: inherit; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1 id="title">Chìa khoá</h1>
+<p id="computer" hidden></p>
+<p id="act" hidden></p>
+<p id="site" hidden></p>
+<button type="button" id="go" hidden></button>
+<p id="status" role="status" aria-live="polite"></p>
+<button type="button" id="retry" hidden>Thử lại</button>
+<ul id="list"></ul>
+<script>
+'use strict';
+// Lấy phần sau dấu # rồi bỏ ngay khỏi thanh địa chỉ và lịch sử.
+const fragment = location.hash.slice(1);
+history.replaceState(null, '', location.pathname.replace(/^\/+/, '/') + location.search);
+// Quét mã mới trong cùng thẻ chỉ đổi phần sau dấu #; quay lại từ trang khác thì bắt đầu lại.
+addEventListener('hashchange', () => location.reload());
+addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+
+const $ = id => document.getElementById(id);
+const say = message => { $('status').textContent = message; };
+const failed = error => say('Trang gặp lỗi: ' + error.name);
+
+const OPEN_BY_QR = 'Hãy mở trang này bằng mã QR trên máy tính.';
+const INVALID = 'Mã QR không hợp lệ.';
+const VERSION = 'Trang này và máy tính khác phiên bản. Hãy tải trang mới lên.';
+const NOT_REGISTERED = 'iPhone này chưa đăng ký với máy này.';
+const USED = 'Mã QR này đã được dùng. Hãy tạo mã mới trên máy tính.';
+const FORGED = 'Mã QR này không phải do máy tính đã đăng ký tạo ra.';
+const NOT_STORED = 'Không lưu được trên iPhone này. Hãy mở bằng thẻ thường, không phải thẻ riêng tư.';
+const NOT_REACHED = 'Không sang được máy tính. Kiểm tra iPhone và máy tính cùng Wi-Fi.';
+const ACTS = { f: 'Điền', s: 'Xem', c: 'Sao chép' };
+const FIELDS = { r: 'v&m&a&p&i&s&k&n&c', u: 'v&m&a&p&i&s&k&n&w&o&g' };
+
+const encoder = new TextEncoder();
+const decode = text => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const encode = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)))
+  .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const isToken = (value, length) => typeof value === 'string' && value.length === length && /^[A-Za-z0-9_-]+$/.test(value);
+
+function reachable(address, hostname) {
+  if (address === '127.0.0.1') return hostname === 'localhost';
+  const parts = address.split('.');
+  if (parts.length !== 4 || !parts.every(part => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)) return false;
+  const [a, b] = parts.map(Number);
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+// Đúng các trường, đúng thứ tự, đúng dạng. Trả về { link } hoặc { error: câu báo }.
+function parse(text, hostname) {
+  const pairs = text.split('&');
+  const version = pairs.find(pair => pair.startsWith('v='));
+  if (version !== undefined && version !== 'v=1') return { error: VERSION };
+  const invalid = { error: INVALID };
+  if (!pairs.every(pair => pair.includes('='))) return invalid;
+  const fields = pairs.map(pair => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)]);
+  const link = Object.fromEntries(fields);
+  if (link.m !== 'r' && link.m !== 'u') return invalid;
+  if (fields.map(field => field[0]).join('&') !== FIELDS[link.m]) return invalid;
+  if (!reachable(link.a, hostname) || !/^4780[0-9]$/.test(link.p)) return invalid;
+  if (!isToken(link.i, 22) || !isToken(link.s, 43) || !isToken(link.k, 87)) return invalid;
+  if (link.m === 'r' ? !isToken(link.c, 87) : (!isToken(link.g, 86) || !/^[fsc]$/.test(link.w))) return invalid;
+  for (const name of link.m === 'r' ? ['n'] : ['n', 'o']) {
+    try { link[name] = decodeURIComponent(link[name]); } catch { return invalid; }
+    if ([...link[name]].length > 64) return invalid;
+  }
+  return { link };
+}
+
+const importPoint = (point, name, usages) =>
+  crypto.subtle.importKey('raw', decode(point), { name, namedCurve: 'P-256' }, false, usages);
+
+// --- Hai kho: localStorage và IndexedDB ------------------------------------
+
+const slot = id => 'phone-key.' + id;
+const valid = record => (record && isToken(record.key, 43) && isToken(record.signer, 87)
+  && typeof record.name === 'string' && Number.isFinite(record.made) ? record : null);
+
+// Một thao tác IndexedDB; quá 3 giây coi như hỏng.
+function indexed(mode, act) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('phone-key', 1);
+    let late = false;
+    const timer = setTimeout(() => { late = true; reject(new Error('timeout')); }, 3000);
+    const settle = (done, value) => { clearTimeout(timer); done(value); };
+    open.onupgradeneeded = () => open.result.createObjectStore('keys');
+    open.onerror = () => settle(reject, open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      if (late) return db.close();
+      try {
+        const transaction = db.transaction('keys', mode);
+        const request = act(transaction.objectStore('keys'));
+        transaction.oncomplete = () => { db.close(); settle(resolve, request.result); };
+        transaction.onerror = transaction.onabort = () => { db.close(); settle(reject, transaction.error); };
+      } catch (error) {
+        db.close();
+        settle(reject, error);
+      }
+    };
+  });
+}
+
+// localStorage trước; chỉ hỏi IndexedDB khi ở đó không có bản ghi.
+async function read(id) {
+  try {
+    const record = valid(JSON.parse(localStorage.getItem(slot(id))));
+    if (record) return record;
+  } catch { /* kho này hỏng thì hỏi kho kia */ }
+  try {
+    return valid(await indexed('readonly', store => store.get(id)));
+  } catch {
+    return null;
+  }
+}
+
+// Ghi cả hai kho; chỉ hỏng khi không kho nào ghi được.
+async function write(id, record) {
+  let stored = true;
+  try { localStorage.setItem(slot(id), JSON.stringify(record)); } catch { stored = false; }
+  try {
+    await indexed('readwrite', store => store.put(record, id));
+    stored = true;
+  } catch { /* còn localStorage thì vẫn dùng được */ }
+  return stored;
+}
+
+// Mỗi lần đăng ký tạo một chìa mới, cất xong mới được gửi. Không gửi được thì báo lý do và trả về null.
+async function register(link) {
+  if (await read(link.i)) { // thẻ khác vừa đăng ký mã này
+    $('go').hidden = true;
+    say(USED);
+    return null;
+  }
+  const key = encode(crypto.getRandomValues(new Uint8Array(32)));
+  const record = { key, signer: link.c, name: link.n, made: Date.now() };
+  if (await write(link.i, record)) return record;
+  say(NOT_STORED);
+  return null;
+}
+
+// Id có trong một trong hai kho.
+async function heldIds() {
+  const ids = new Set();
+  try {
+    for (let n = 0; n < localStorage.length; n++) {
+      const name = localStorage.key(n);
+      if (name.startsWith(slot(''))) ids.add(name.slice(slot('').length));
+    }
+  } catch { /* còn kho kia */ }
+  try {
+    for (const id of await indexed('readonly', store => store.getAllKeys())) ids.add(id);
+  } catch { /* còn kho kia */ }
+  return [...ids];
+}
+
+async function forget(id) {
+  try { localStorage.removeItem(slot(id)); } catch { /* còn kho kia */ }
+  try { await indexed('readwrite', store => store.delete(id)); } catch { /* chưa xoá được thì dòng vẫn còn */ }
+}
+
+// --- Câu trả lời (C2) ------------------------------------------------------
+
+// <khoá công khai dùng một lần của iPhone>.<nonce>.<bản mã kèm thẻ>
+async function seal(link, computer, key) {
+  const own = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const shared = await crypto.subtle.deriveBits({ name: 'ECDH', public: computer }, own.privateKey, 256);
+  const material = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
+  const info = encoder.encode('phone-key v1|' + link.m + '|' + link.i);
+  const aes = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: decode(link.s), info },
+    material, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, aes, encoder.encode(JSON.stringify({ key })));
+  const point = await crypto.subtle.exportKey('raw', own.publicKey);
+  return [point, nonce, data].map(encode).join('.');
+}
+
+// Chuyển cả trang: trang HTTPS không được gọi HTTP ngầm.
+async function send(link, computer, held) {
+  const record = link.m === 'r' ? await register(link) : held;
+  if (!record) return;
+  const target = 'http://' + link.a + ':' + link.p + '/#' + await seal(link, computer, record.key);
+  const leave = () => location.assign(target);
+  leave();
+  // Còn ở đây sau 8 giây: cho gửi lại đúng câu trả lời đã tạo.
+  setTimeout(() => {
+    say(NOT_REACHED);
+    $('retry').onclick = leave;
+    $('retry').hidden = false;
+  }, 8000);
+}
+
+// --- Màn hình ---------------------------------------------------------------
+
+function show(id, value) {
+  $(id).textContent = value;
+  $(id).hidden = false;
+}
+
+// Ngày/tháng/năm theo giờ iPhone.
+function day(time) {
+  const date = new Date(time), two = n => String(n).padStart(2, '0');
+  return two(date.getDate()) + '/' + two(date.getMonth() + 1) + '/' + date.getFullYear();
+}
+
+function row({ id, record }) {
+  const line = document.createElement('li'), name = document.createElement('span'), button = document.createElement('button');
+  name.textContent = record.name + ', đăng ký ngày ' + day(record.made);
+  button.type = 'button';
+  button.textContent = 'Quên';
+  button.onclick = () => {
+    if (confirm('Quên máy tính "' + record.name + '"? iPhone này sẽ không mở được máy đó nữa.')) {
+      forget(id).then(list).catch(failed);
+    }
+  };
+  line.append(name, button);
+  return line;
+}
+
+// Vẽ lại từ hai kho, cũ nhất trước.
+async function list() {
+  const held = [];
+  for (const id of await heldIds()) {
+    const record = await read(id);
+    if (record) held.push({ id, record });
+  }
+  held.sort((a, b) => a.record.made - b.record.made);
+  $('list').replaceChildren(...held.map(row));
+}
+
+async function start() {
+  if (!fragment) {
+    await list();
+    return say(OPEN_BY_QR);
+  }
+  const { link, error } = parse(fragment, location.hostname);
+  if (error) return say(error);
+  if (!crypto.subtle) throw new TypeError('crypto.subtle');
+  const registering = link.m === 'r';
+  let computer;
+  try {
+    computer = await importPoint(link.k, 'ECDH', []);
+    if (registering) await importPoint(link.c, 'ECDSA', ['verify']);
+  } catch {
+    return say(INVALID);
+  }
+  const record = await read(link.i);
+  if (registering && record) return say(USED);
+  if (!registering) {
+    if (!record) return say(NOT_REGISTERED);
+    // Chữ ký chỉ kiểm bằng khoá đã nhớ lúc đăng ký, trên đúng chữ đã nhận.
+    const signer = await importPoint(record.signer, 'ECDSA', ['verify']);
+    const signed = encoder.encode('phone-key v1\0' + fragment.slice(0, fragment.lastIndexOf('&g=')));
+    if (!await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, signer, decode(link.g), signed)) return say(FORGED);
+  }
+  show('title', registering ? 'Đăng ký iPhone' : 'Mở khoá');
+  show('computer', 'Máy tính: ' + link.n);
+  if (!registering) {
+    show('act', 'Việc: ' + ACTS[link.w]);
+    show('site', 'Trang web: ' + link.o);
+  }
+  show('go', registering ? 'Đăng ký iPhone này' : 'Mở khoá');
+  $('go').onclick = () => {
+    $('go').disabled = true;
+    send(link, computer, record).catch(failed);
+  };
+}
+
+start().catch(failed);
+</script>
+</body>
+</html>
