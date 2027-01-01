@@ -1,1 +1,1 @@
-![Hadify Icon](icon.png){width=400px}
+![Hadify Icon](icon.png){width=300px}
