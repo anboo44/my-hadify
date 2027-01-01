@@ -1,1 +1,1 @@
-![Hadify Icon](icon.png){width=300px}
+<img src="icon.png" alt="icon" width="300" />
